@@ -32,6 +32,7 @@ export const ticketService = {
   async checkAvailability(exhibitionId: string, date: string): Promise<TicketAvailability> {
     const store = getStore();
     const ticketTypes = store.ticketTypes.filter((tt) => tt.exhibitionId === exhibitionId);
+    const TIME_SLOTS = ['09:00-11:00', '11:00-13:00', '13:00-15:00', '15:00-17:00'];
 
     const ticketTypeAvailability = ticketTypes.map((tt) => {
       const quota = tt.dailyQuotaPerDate[date] || 0;
@@ -43,6 +44,25 @@ export const ticketService = {
           o.status !== 'refunded',
       ).reduce((sum, o) => sum + o.quantity, 0);
 
+      const slotQuota = Math.ceil(quota / TIME_SLOTS.length);
+      const timeSlots = TIME_SLOTS.map((slot) => {
+        const slotUsed = store.orders.filter(
+          (o) =>
+            o.ticketTypeId === tt.id &&
+            o.visitDate === date &&
+            o.timeSlot === slot &&
+            o.status !== 'cancelled' &&
+            o.status !== 'refunded',
+        ).reduce((sum, o) => sum + o.quantity, 0);
+
+        return {
+          slot,
+          used: slotUsed,
+          quota: slotQuota,
+          available: Math.max(0, slotQuota - slotUsed),
+        };
+      });
+
       return {
         id: tt.id,
         name: tt.name,
@@ -51,6 +71,7 @@ export const ticketService = {
         quota,
         used,
         available: Math.max(0, quota - used),
+        timeSlots,
       };
     });
 

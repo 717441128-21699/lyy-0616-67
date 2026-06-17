@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useState, useEffect } from "react";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ChevronLeft,
   Star,
@@ -13,101 +13,44 @@ import {
   CheckCircle2,
   ArrowRight,
   Home,
+  XCircle,
+  Phone,
+  Ticket as TicketIcon,
+  Loader2,
 } from "lucide-react";
+import { get, post } from "@/api/client";
+import { useAuthStore, useSurveyStore, useExhibitionStore } from "@/store";
+import type { Survey, SurveyQuestion } from "@/store";
 
-const surveyQuestions = [
-  {
-    id: 1,
-    type: "rating",
-    title: "整体满意度",
-    description: "请为本次观展体验打个分",
-    required: true,
-  },
-  {
-    id: 2,
-    type: "radio",
-    title: "您是通过什么渠道了解到本次展览的？",
-    required: true,
-    options: [
-      "社交媒体（微信/微博/小红书）",
-      "朋友推荐",
-      "线下广告/海报",
-      "官方网站/公众号",
-      "新闻媒体报道",
-      "其他",
-    ],
-  },
-  {
-    id: 3,
-    type: "checkbox",
-    title: "本次展览您最喜欢的部分是？（可多选）",
-    required: true,
-    options: [
-      "印象派大师真迹作品",
-      "展厅灯光与氛围设计",
-      "AI智能语音导览",
-      "策展叙事与章节安排",
-      "互动装置与沉浸体验",
-      "周边文创商品",
-    ],
-  },
-  {
-    id: 4,
-    type: "rating",
-    title: "展品丰富度",
-    description: "您认为展品数量和质量如何？",
-    required: true,
-  },
-  {
-    id: 5,
-    type: "rating",
-    title: "服务设施评价",
-    description: "对导览、休息区、存包等设施的评价",
-    required: true,
-  },
-  {
-    id: 6,
-    type: "radio",
-    title: "您认为188元的票价是否合理？",
-    required: true,
-    options: [
-      "非常划算，物超所值",
-      "比较合理，可以接受",
-      "略贵，但还能接受",
-      "太贵了，不值这个价",
-    ],
-  },
-  {
-    id: 7,
-    type: "checkbox",
-    title: "您是否愿意参与以下活动？（可多选）",
-    required: false,
-    options: [
-      "VIP深度导览（+200元）",
-      "策展人对谈活动",
-      "艺术创作工作坊（+128元）",
-      "儿童艺术启蒙课",
-      "虚拟展厅云看展（免费）",
-      "展览主题周边购物优惠",
-    ],
-  },
-  {
-    id: 8,
-    type: "text",
-    title: "您的建议与反馈",
-    description: "请告诉我们可以改进的地方，或您期待的未来展览主题",
-    required: false,
-  },
-];
+const SUBMITTED_ORDERS_KEY = "survey_submitted_orders";
 
-const exhibitionInfo = {
-  title: "永恒的光影：印象派大师特展",
-  date: "2026年6月20日",
-  venue: "中国国家美术馆",
-  ticketType: "VIP尊享票",
-  image:
-    "https://trae-api-cn.mchost.guru/api/ide/v1/text_to_image?prompt=impressionist%20gallery%20exhibition%20banner%20monet%20renoir&image_size=landscape_4_3",
-};
+interface CheckAccessResult {
+  allowed: boolean;
+  orderId?: string;
+  order?: {
+    id: string;
+    orderNo: string;
+    exhibitionId: string;
+    visitorName: string;
+    visitorPhone: string;
+    visitDate: string;
+    ticketTypeId: string;
+    status: string;
+    exhibitionTitle?: string;
+    ticketTypeName?: string;
+  };
+  reason?: string;
+}
+
+type PageState =
+  | "loading"
+  | "need-verify"
+  | "verifying"
+  | "denied"
+  | "loading-survey"
+  | "survey"
+  | "submitting"
+  | "submitted";
 
 function RatingInput({
   value,
@@ -229,22 +172,146 @@ function CheckboxInput({
 }
 
 export default function SurveyPage() {
-  const { id } = useParams();
+  const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const urlOrderId = searchParams.get("orderId");
+  const authStore = useAuthStore();
+  const surveyStore = useSurveyStore();
+  const exhibitionStore = useExhibitionStore();
 
-  const [answers, setAnswers] = useState<Record<number, number | string | string[]>>({});
-  const [submitted, setSubmitted] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [pageState, setPageState] = useState<PageState>("loading");
+  const [denyReason, setDenyReason] = useState<string>("");
+  const [verifiedOrderId, setVerifiedOrderId] = useState<string | null>(null);
+  const [survey, setSurvey] = useState<Survey | null>(null);
+  const [answers, setAnswers] = useState<Record<string, string | string[] | number>>({});
 
-  const setAnswer = (qid: number, value: number | string | string[]) => {
+  const [verifyPhone, setVerifyPhone] = useState<string>(authStore.userPhone || "");
+  const [verifyOrderId, setVerifyOrderId] = useState<string>(urlOrderId || "");
+  const [verifyError, setVerifyError] = useState<string>("");
+
+  const getSubmittedOrders = (): string[] => {
+    try {
+      const raw = localStorage.getItem(SUBMITTED_ORDERS_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const markOrderSubmitted = (orderId: string) => {
+    const orders = getSubmittedOrders();
+    if (!orders.includes(orderId)) {
+      orders.push(orderId);
+      localStorage.setItem(SUBMITTED_ORDERS_KEY, JSON.stringify(orders));
+    }
+  };
+
+  const checkAccess = async (
+    exhibitionId: string,
+    phone?: string,
+    orderId?: string,
+  ): Promise<CheckAccessResult> => {
+    const params: Record<string, unknown> = { exhibitionId };
+    if (phone) params.phone = phone;
+    if (orderId) params.orderId = orderId;
+    return await get<CheckAccessResult>("/surveys/check-access", params);
+  };
+
+  const handleAccessGranted = async (orderId: string) => {
+    setVerifiedOrderId(orderId);
+    setPageState("loading-survey");
+    try {
+      await surveyStore.fetchSurvey(id!);
+      if (surveyStore.currentSurvey) {
+        setSurvey(surveyStore.currentSurvey);
+        if (!exhibitionStore.currentExhibition || exhibitionStore.currentExhibition.id !== id) {
+          await exhibitionStore.fetchDetail(id!);
+        }
+        setPageState("survey");
+      } else {
+        setDenyReason("该展览暂无问卷");
+        setPageState("denied");
+      }
+    } catch (err) {
+      setDenyReason(err instanceof Error ? err.message : "加载问卷失败");
+      setPageState("denied");
+    }
+  };
+
+  const init = async () => {
+    if (!id) return;
+
+    const submittedOrders = getSubmittedOrders();
+    if (urlOrderId && submittedOrders.includes(urlOrderId)) {
+      setPageState("submitted");
+      return;
+    }
+
+    if (urlOrderId || authStore.userPhone) {
+      setPageState("verifying");
+      try {
+        const result = await checkAccess(id, authStore.userPhone || undefined, urlOrderId || undefined);
+        if (result.allowed) {
+          handleAccessGranted(result.orderId!);
+        } else {
+          setDenyReason(result.reason || "无法验证资格");
+          setPageState("denied");
+        }
+      } catch {
+        setPageState("need-verify");
+      }
+    } else {
+      setPageState("need-verify");
+    }
+  };
+
+  useEffect(() => {
+    init();
+  }, [id]);
+
+  const handleVerify = async () => {
+    if (verifyPhone.trim() === "" && verifyOrderId.trim() === "") {
+      setVerifyError("请输入手机号或订单号");
+      return;
+    }
+    setVerifyError("");
+    setPageState("verifying");
+    try {
+      const result = await checkAccess(
+        id!,
+        verifyPhone.trim() || undefined,
+        verifyOrderId.trim() || undefined,
+      );
+      if (result.allowed) {
+        if (verifyPhone.trim()) {
+          authStore.setPhone(verifyPhone.trim());
+        }
+        handleAccessGranted(result.orderId!);
+      } else {
+        setDenyReason(result.reason || "验证失败");
+        setPageState("denied");
+      }
+    } catch (err) {
+      setVerifyError(err instanceof Error ? err.message : "验证失败");
+      setPageState("need-verify");
+    }
+  };
+
+  const setAnswer = (qid: string, value: string | string[] | number) => {
     setAnswers({ ...answers, [qid]: value });
   };
 
-  const validate = () => {
-    for (const q of surveyQuestions) {
+  const validate = (): boolean => {
+    if (!survey) return false;
+    for (const q of survey.questions) {
       if (!q.required) continue;
       const ans = answers[q.id];
-      if (ans === undefined || ans === "" || (Array.isArray(ans) && ans.length === 0)) {
+      if (
+        ans === undefined ||
+        ans === "" ||
+        (Array.isArray(ans) && ans.length === 0)
+      ) {
         return false;
       }
     }
@@ -256,22 +323,180 @@ export default function SurveyPage() {
       alert("请填写所有必填项");
       return;
     }
-    setIsSubmitting(true);
-    await new Promise((r) => setTimeout(r, 1500));
-    setIsSubmitting(false);
-    setSubmitted(true);
+    if (!survey) return;
+
+    setPageState("submitting");
+    try {
+      await post("/surveys/submit", {
+        surveyId: survey.id,
+        orderId: verifiedOrderId || undefined,
+        exhibitionId: id,
+        answers,
+      });
+      if (verifiedOrderId) {
+        markOrderSubmitted(verifiedOrderId);
+      }
+      setPageState("submitted");
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "提交失败，请重试");
+      setPageState("survey");
+    }
   };
 
-  const answeredCount = Object.keys(answers).filter((k) => {
-    const q = surveyQuestions.find((qq) => qq.id === Number(k));
-    const ans = answers[Number(k)];
-    if (!q?.required) return true;
-    return ans !== undefined && ans !== "" && !(Array.isArray(ans) && ans.length === 0);
-  }).length;
-  const requiredCount = surveyQuestions.filter((q) => q.required).length;
-  const progress = Math.round((answeredCount / surveyQuestions.length) * 100);
+  const answeredCount = survey
+    ? Object.keys(answers).filter((k) => {
+        const q = survey.questions.find((qq) => qq.id === k);
+        const ans = answers[k];
+        if (!q?.required) return true;
+        return (
+          ans !== undefined &&
+          ans !== "" &&
+          !(Array.isArray(ans) && ans.length === 0)
+        );
+      }).length
+    : 0;
 
-  if (submitted) {
+  const requiredCount = survey
+    ? survey.questions.filter((q) => q.required).length
+    : 0;
+
+  const progress = survey
+    ? Math.round((answeredCount / survey.questions.length) * 100)
+    : 0;
+
+  const exhibition = exhibitionStore.currentExhibition;
+
+  if (pageState === "loading" || pageState === "verifying" || pageState === "loading-survey") {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="text-center">
+          <Loader2 className="w-10 h-10 text-gold-500 animate-spin mx-auto mb-4" />
+          <p className="text-ink-500">
+            {pageState === "verifying" ? "正在验证资格..." : "加载中..."}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (pageState === "denied") {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6 animate-fade-in">
+        <div className="card-frame max-w-lg w-full p-10 md:p-12 text-center animate-fade-up">
+          <div className="w-20 h-20 rounded-full bg-status-soldout/10 flex items-center justify-center mx-auto mb-6">
+            <XCircle className="w-12 h-12 text-status-soldout" />
+          </div>
+          <h1 className="font-serif text-3xl text-ink-900 mb-3">
+            暂无填写资格
+          </h1>
+          <p className="text-ink-600 leading-relaxed mb-8">
+            {denyReason}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <button
+              onClick={() => navigate("/my-tickets")}
+              className="btn-outline"
+            >
+              <TicketIcon className="w-4 h-4" />
+              返回我的票夹
+            </button>
+            <button
+              onClick={() => navigate("/exhibitions")}
+              className="btn-gold"
+            >
+              发现更多展览
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (pageState === "need-verify") {
+    return (
+      <div className="min-h-screen animate-fade-in py-12 pb-32">
+        <div className="container max-w-2xl">
+          <button
+            onClick={() => navigate("/my-tickets")}
+            className="text-sm text-ink-500 hover:text-gold-600 flex items-center gap-1 mb-6 transition-colors animate-fade-up"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            返回我的票夹
+          </button>
+
+          <div className="card p-8 md:p-10 animate-fade-up">
+            <div className="text-center mb-8">
+              <div className="w-16 h-16 rounded-full bg-gold-500/10 flex items-center justify-center mx-auto mb-4">
+                <TicketIcon className="w-8 h-8 text-gold-500" />
+              </div>
+              <h1 className="font-serif text-3xl text-ink-900 mb-2">
+                验证观展资格
+              </h1>
+              <p className="text-ink-500">
+                请输入购票信息以验证问卷填写资格
+              </p>
+            </div>
+
+            <div className="space-y-5">
+              <div>
+                <label className="block text-sm font-medium text-ink-700 mb-2">
+                  购票手机号 <span className="text-status-soldout">*</span>
+                </label>
+                <div className="relative">
+                  <Phone className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-ink-400" />
+                  <input
+                    type="tel"
+                    placeholder="请输入购票时使用的手机号"
+                    value={verifyPhone}
+                    onChange={(e) => setVerifyPhone(e.target.value.replace(/\D/g, ""))}
+                    maxLength={11}
+                    className="input pl-12"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-ink-700 mb-2">
+                  订单号（可选）
+                </label>
+                <div className="relative">
+                  <Ticket className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-ink-400" />
+                  <input
+                    type="text"
+                    placeholder="如已知订单号可加快验证"
+                    value={verifyOrderId}
+                    onChange={(e) => setVerifyOrderId(e.target.value)}
+                    className="input pl-12"
+                  />
+                </div>
+                <p className="text-xs text-ink-400 mt-2">
+                  提示：从我的票夹点击填写问卷会自动带上订单号
+                </p>
+              </div>
+
+              {verifyError && (
+                <div className="p-3 rounded-lg bg-status-soldout/10 text-status-soldout text-sm">
+                  {verifyError}
+                </div>
+              )}
+            </div>
+
+            <button
+              onClick={handleVerify}
+              disabled={verifyPhone.trim() === "" && verifyOrderId.trim() === ""}
+              className="btn-gold w-full mt-8 justify-center disabled:opacity-50"
+            >
+              验证资格
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (pageState === "submitted") {
     return (
       <div className="min-h-screen flex items-center justify-center p-6 animate-fade-in">
         <div className="card-frame max-w-2xl w-full p-10 md:p-14 text-center animate-fade-up">
@@ -319,17 +544,19 @@ export default function SurveyPage() {
               返回首页
             </button>
             <button
-              onClick={() => navigate("/exhibitions")}
+              onClick={() => navigate("/my-tickets")}
               className="btn-gold"
             >
-              发现更多展览
-              <ArrowRight className="w-4 h-4" />
+              <TicketIcon className="w-4 h-4" />
+              返回我的票夹
             </button>
           </div>
         </div>
       </div>
     );
   }
+
+  if (!survey) return null;
 
   return (
     <div className="min-h-screen animate-fade-in py-12 pb-32">
@@ -342,47 +569,52 @@ export default function SurveyPage() {
           返回我的票夹
         </button>
 
-        <div className="card overflow-hidden mb-10 animate-fade-up">
-          <div className="flex">
-            <div className="w-40 md:w-56 shrink-0 bg-ink-900 relative overflow-hidden">
-              <img
-                src={exhibitionInfo.image}
-                alt=""
-                className="w-full h-full object-cover opacity-70"
-              />
-            </div>
-            <div className="flex-1 p-6 md:p-8">
-              <div className="flex items-center gap-2 mb-2">
-                <span className="tag bg-status-available/10 text-status-available border-status-available/30">
-                  观展后问卷
-                </span>
-                <span className="text-xs text-ink-500">预计用时 3 分钟</span>
+        {exhibition && (
+          <div className="card overflow-hidden mb-10 animate-fade-up">
+            <div className="flex">
+              <div className="w-40 md:w-56 shrink-0 bg-ink-900 relative overflow-hidden">
+                {exhibition.coverImage && (
+                  <img
+                    src={exhibition.coverImage}
+                    alt=""
+                    className="w-full h-full object-cover opacity-70"
+                  />
+                )}
               </div>
-              <h1 className="font-serif text-2xl md:text-3xl text-ink-900 mb-4">
-                {exhibitionInfo.title}
-              </h1>
-              <div className="grid sm:grid-cols-3 gap-3 text-sm">
-                <div className="flex items-center gap-1.5 text-ink-600">
-                  <Calendar className="w-4 h-4 text-gold-500" />
-                  {exhibitionInfo.date}
+              <div className="flex-1 p-6 md:p-8">
+                <div className="flex items-center gap-2 mb-2">
+                  <span className="tag bg-status-available/10 text-status-available border-status-available/30">
+                    观展后问卷
+                  </span>
+                  <span className="text-xs text-ink-500">预计用时 3 分钟</span>
                 </div>
-                <div className="flex items-center gap-1.5 text-ink-600">
-                  <MapPin className="w-4 h-4 text-gold-500" />
-                  {exhibitionInfo.venue}
-                </div>
-                <div className="flex items-center gap-1.5 text-ink-600">
-                  <Ticket className="w-4 h-4 text-gold-500" />
-                  {exhibitionInfo.ticketType}
+                <h1 className="font-serif text-2xl md:text-3xl text-ink-900 mb-4">
+                  {survey.title}
+                </h1>
+                {survey.description && (
+                  <p className="text-ink-600 mb-4">{survey.description}</p>
+                )}
+                <div className="grid sm:grid-cols-2 gap-3 text-sm">
+                  <div className="flex items-center gap-1.5 text-ink-600">
+                    <Calendar className="w-4 h-4 text-gold-500" />
+                    {exhibition.title}
+                  </div>
+                  {exhibition.startDate && (
+                    <div className="flex items-center gap-1.5 text-ink-600">
+                      <MapPin className="w-4 h-4 text-gold-500" />
+                      {(exhibition as any).location || (exhibition as any).venue || ""}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
           </div>
-        </div>
+        )}
 
         <div className="card p-5 mb-8 animate-fade-up bg-gradient-to-r from-gold-500/5 to-transparent border-gold-500/20">
           <div className="flex items-center justify-between gap-4 mb-2">
             <span className="text-sm font-medium text-ink-900">
-              完成进度 {answeredCount}/{surveyQuestions.length}
+              完成进度 {answeredCount}/{survey.questions.length}
             </span>
             <span className="text-xs text-gold-600 font-medium">
               提交即可获得 8折 观展优惠券
@@ -397,7 +629,7 @@ export default function SurveyPage() {
         </div>
 
         <div className="space-y-6">
-          {surveyQuestions.map((q, idx) => (
+          {survey.questions.map((q: SurveyQuestion, idx: number) => (
             <div
               key={q.id}
               className="card p-6 md:p-8 animate-fade-up"
@@ -418,9 +650,6 @@ export default function SurveyPage() {
                       </span>
                     )}
                   </div>
-                  {q.description && (
-                    <p className="text-sm text-ink-500 mt-1">{q.description}</p>
-                  )}
                 </div>
               </div>
 
@@ -431,16 +660,16 @@ export default function SurveyPage() {
                     onChange={(v) => setAnswer(q.id, v)}
                   />
                 )}
-                {q.type === "radio" && (
+                {q.type === "single" && (
                   <RadioInput
-                    options={q.options!}
+                    options={q.options || []}
                     value={(answers[q.id] as string) || ""}
                     onChange={(v) => setAnswer(q.id, v)}
                   />
                 )}
-                {q.type === "checkbox" && (
+                {q.type === "multiple" && (
                   <CheckboxInput
-                    options={q.options!}
+                    options={q.options || []}
                     values={(answers[q.id] as string[]) || []}
                     onChange={(v) => setAnswer(q.id, v)}
                   />
@@ -473,12 +702,12 @@ export default function SurveyPage() {
               </div>
               <button
                 onClick={handleSubmit}
-                disabled={isSubmitting}
+                disabled={pageState === "submitting"}
                 className="btn-gold !px-10 disabled:opacity-70"
               >
-                {isSubmitting ? (
+                {pageState === "submitting" ? (
                   <>
-                    <div className="w-4 h-4 border-2 border-ivory-50/30 border-t-ivory-50 rounded-full animate-spin" />
+                    <Loader2 className="w-4 h-4 animate-spin" />
                     提交中...
                   </>
                 ) : (

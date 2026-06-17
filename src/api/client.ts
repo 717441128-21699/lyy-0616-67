@@ -552,6 +552,13 @@ export class RequestError extends Error {
   }
 }
 
+interface ApiResponse<T> {
+  success: boolean;
+  data?: T;
+  message?: string;
+  code?: number;
+}
+
 function buildQueryString(params?: Record<string, unknown>): string {
   if (!params) return '';
   const searchParams = new URLSearchParams();
@@ -569,7 +576,24 @@ async function request<T>(
   options: RequestInit = {},
 ): Promise<T> {
   try {
-    return undefined as unknown as T;
+    const response = await fetch(`/api${url}`, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...options.headers,
+      },
+    });
+
+    const result = (await response.json()) as ApiResponse<T>;
+
+    if (!response.ok || !result.success) {
+      throw new RequestError(
+        result.message || '请求失败',
+        result.code || response.status,
+      );
+    }
+
+    return result.data as T;
   } catch (error) {
     if (error instanceof RequestError) {
       throw error;

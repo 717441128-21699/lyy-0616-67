@@ -124,6 +124,13 @@ export interface SurveyResults {
   questionResults: QuestionResult[];
 }
 
+export interface TimeSlotAvailabilityItem {
+  slot: string;
+  used: number;
+  quota: number;
+  available: number;
+}
+
 export interface TicketAvailability {
   date: string;
   ticketTypes: {
@@ -134,5 +141,6 @@ export interface TicketAvailability {
     quota: number;
     used: number;
     available: number;
+    timeSlots: TimeSlotAvailabilityItem[];
   }[];
 }

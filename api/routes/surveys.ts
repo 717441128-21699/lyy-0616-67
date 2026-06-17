@@ -5,6 +5,25 @@ import { jsonOk, jsonErr } from '../middleware/response.js';
 
 const router = Router();
 
+router.get('/check-access', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { exhibitionId, phone, orderId } = req.query;
+    if (!exhibitionId || typeof exhibitionId !== 'string') {
+      res.status(400).json(jsonErr('缺少 exhibitionId 参数', 400));
+      return;
+    }
+    const result = await surveyService.checkAccess(
+      exhibitionId,
+      typeof phone === 'string' ? phone : undefined,
+      typeof orderId === 'string' ? orderId : undefined,
+    );
+    res.json(jsonOk(result));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '服务器错误';
+    res.status(500).json(jsonErr(message, 500));
+  }
+});
+
 router.get('/', async (req: Request, res: Response): Promise<void> => {
   try {
     const { exhibitionId } = req.query;

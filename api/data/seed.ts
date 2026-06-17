@@ -534,11 +534,27 @@ function buildExhibits(exhibitions: Exhibition[]): Exhibit[] {
     guideText: string;
   }>> = [EXH1_ARTISTS_DATA, EXH2_ARTISTS_DATA, EXH3_ARTISTS_DATA];
 
+  const AUDIO_URLS = [
+    'https://cdn.pixabay.com/download/audio/2022/10/18/audio_31c2d5d4bc.mp3?filename=ambient-piano-110015.mp3',
+    'https://cdn.pixabay.com/download/audio/2022/03/15/audio_c8c8a73467.mp3?filename=the-best-jazz-club-in-new-orleans-164472.mp3',
+    'https://cdn.pixabay.com/download/audio/2023/06/13/audio_6d6d54d4cc.mp3?filename=relaxing-mountains-rivers-streams-running-water-18178.mp3',
+    'https://cdn.pixabay.com/download/audio/2022/08/23/audio_d16737dc28.mp3?filename=lofi-study-112191.mp3',
+    'https://cdn.pixabay.com/download/audio/2022/08/09/audio_9db46d772f.mp3?filename=morning-routine-114893.mp3',
+  ];
+
+  const NO_AUDIO_EXHIBIT_INDICES: Record<number, number[]> = {
+    0: [2, 7],
+    1: [4],
+    2: [1, 8],
+  };
+
   exhibitions.forEach((exh, exhIdx) => {
     const data = datasets[exhIdx];
+    const noAudioIndices = NO_AUDIO_EXHIBIT_INDICES[exhIdx] || [];
     for (let i = 0; i < 10; i++) {
       const item = data[i];
       const seed = `exh${exhIdx + 1}-exhibit-${i + 1}`;
+      const hasNoAudio = noAudioIndices.includes(i);
       exhibits.push({
         id: uid('exb', exhIdx * 10 + i + 1),
         exhibitionId: exh.id,
@@ -550,7 +566,7 @@ function buildExhibits(exhibitions: Exhibition[]): Exhibit[] {
         valuation: item.valuation,
         year: item.year,
         material: item.material,
-        audioUrl: `https://example.com/audio/${seed}.mp3`,
+        audioUrl: hasNoAudio ? '' : AUDIO_URLS[i % AUDIO_URLS.length],
         audioDuration: item.audioDuration,
         guideText: item.guideText,
         qrCode: `https://api.qrserver.com/v1/create-qr-code/?data=${encodeURIComponent(`exhibit://${exh.id}/${exhIdx * 10 + i + 1}`)}&size=200x200`,
@@ -583,10 +599,10 @@ function buildTicketTypes(exhibitions: Exhibition[]): TicketType[] {
       id: uid('ttp', baseIdx + 1),
       exhibitionId: exh.id,
       name: 'free',
-      displayName: '免费参观票',
+      displayName: '预约免费票',
       price: 0,
-      description: '适用于免费预约参观，不含导览服务。',
-      benefits: ['免费进入展览区域', '可自行浏览展品', '可使用展厅公共设施'],
+      description: '每天限200人，需预约入场，包含展览全场参观，不含导览。',
+      benefits: ['展览全场参观', '需提前预约', '可使用展厅公共设施'],
       dailyQuotaPerDate: generateDailyQuota(
         freeDates.length > 30 ? freeDates.slice(0, 30) : freeDates,
         200
@@ -597,13 +613,12 @@ function buildTicketTypes(exhibitions: Exhibition[]): TicketType[] {
       id: uid('ttp', baseIdx + 2),
       exhibitionId: exh.id,
       name: 'paid',
-      displayName: '普通参观票',
+      displayName: '付费票',
       price: 88,
-      description: '包含展览全部区域参观权限，推荐观众首选。',
+      description: '每天限150人，展览全场+电子导览册。',
       benefits: [
-        '展览全部区域通行',
-        '赠送精美展览图册电子版',
-        '优先预约导览时段',
+        '展览全场通行',
+        '赠送电子导览册',
         '展厅咖啡厅9折优惠',
       ],
       dailyQuotaPerDate: generateDailyQuota(paidDates, 150),
@@ -613,16 +628,14 @@ function buildTicketTypes(exhibitions: Exhibition[]): TicketType[] {
       id: uid('ttp', baseIdx + 3),
       exhibitionId: exh.id,
       name: 'guide',
-      displayName: '专业导览票',
+      displayName: '导览票',
       price: 168,
-      description: '含专业讲解员全程导览服务（90分钟），限时段小团（不超过15人）。',
+      description: '每天限50人，含专业讲解+前排观展+纪念册。',
       benefits: [
-        '展览全部区域通行',
-        '专业讲解员90分钟全程导览',
-        '赠送精美纸质展览图册',
-        '专属导览耳机设备',
-        '展览纪念礼品1份',
-        '展厅咖啡厅8折优惠',
+        '展览全场通行',
+        '专业讲解员全程导览',
+        '前排观展优先权',
+        '赠送精美纪念册',
       ],
       dailyQuotaPerDate: generateDailyQuota(guideDates, 50),
     });

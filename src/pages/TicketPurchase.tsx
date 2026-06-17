@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useParams, useNavigate, useSearchParams } from "react-router-dom";
+import { useState, useEffect, useMemo } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
 import {
   Check,
   ChevronLeft,
@@ -16,127 +16,202 @@ import {
   CheckCircle2,
   Sparkles,
   ArrowRight,
-} from "lucide-react";
+  AlertCircle,
+} from 'lucide-react';
+import { useTicketStore, useExhibitionStore, type TicketType, type TicketAvailability, type TicketOrder } from '@/store';
+import LoadingSpinner from '@/components/LoadingSpinner';
+import TicketTypeCard from '@/components/TicketTypeCard';
 
 const steps = [
-  { id: 1, title: "选择票种", desc: "选择您的票种类型" },
-  { id: 2, title: "日期时段", desc: "选择观展日期和时段" },
-  { id: 3, title: "填写信息", desc: "填写观众信息" },
-  { id: 4, title: "支付确认", desc: "确认订单并支付" },
+  { id: 1, title: '选择票种', desc: '选择您的票种类型' },
+  { id: 2, title: '日期时段', desc: '选择观展日期和时段' },
+  { id: 3, title: '填写信息', desc: '填写观众信息' },
+  { id: 4, title: '支付确认', desc: '确认订单并支付' },
 ];
 
-const ticketTypes = [
-  {
-    id: "standard",
-    name: "标准票",
-    price: 188,
-    desc: "单次入场 + 电子导览手册",
-    features: ["展览全场通票", "免费电子导览", "赠参观纪念册"],
-    icon: "🎫",
-  },
-  {
-    id: "vip",
-    name: "VIP尊享票",
-    price: 388,
-    desc: "免排队 + 专属导览 + 周边礼品",
-    features: [
-      "展览全场通票",
-      "VIP专属快速通道",
-      "专业讲解员带队(14:00)",
-      "限定周边礼品套装",
-      "专属休息区使用",
-    ],
-    icon: "👑",
-    popular: true,
-  },
-  {
-    id: "family",
-    name: "家庭亲子票",
-    price: 488,
-    desc: "2大1小 + 儿童互动体验",
-    features: [
-      "2位成人 + 1位儿童(12岁以下)",
-      "儿童专属导览手册",
-      "艺术创作工作坊体验",
-      "亲子互动打卡点",
-    ],
-    icon: "👨‍👩‍👧",
-  },
-];
+const WEEKDAY_MAP = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
-const availableDates = [
-  { date: new Date(2026, 5, 15), weekday: "周五", available: true },
-  { date: new Date(2026, 5, 16), weekday: "周六", available: true, hot: true },
-  { date: new Date(2026, 5, 17), weekday: "周日", available: true, hot: true },
-  { date: new Date(2026, 5, 18), weekday: "周一", available: false },
-  { date: new Date(2026, 5, 19), weekday: "周二", available: true },
-  { date: new Date(2026, 5, 20), weekday: "周三", available: true },
-  { date: new Date(2026, 5, 21), weekday: "周四", available: true },
-  { date: new Date(2026, 5, 22), weekday: "周五", available: true },
-];
-
-const timeSlots = [
-  { id: "09", time: "09:00 - 10:30", remaining: 45, total: 80 },
-  { id: "10", time: "10:30 - 12:00", remaining: 28, total: 80 },
-  { id: "13", time: "13:00 - 14:30", remaining: 56, total: 80 },
-  { id: "14", time: "14:30 - 16:00", remaining: 12, total: 80, hot: true },
-  { id: "16", time: "16:00 - 17:30", remaining: 72, total: 80 },
-];
+function formatDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export default function TicketPurchase() {
-  const { id } = useParams();
+  const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+
+  const exhibitionStore = useExhibitionStore();
+  const ticketStore = useTicketStore();
 
   const [currentStep, setCurrentStep] = useState(1);
-  const [selectedTicket, setSelectedTicket] = useState(
-    searchParams.get("type") || "standard"
-  );
+  const [selectedTicketTypeId, setSelectedTicketTypeId] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<string | null>(null);
   const [quantity, setQuantity] = useState(1);
-  const [visitorName, setVisitorName] = useState("");
-  const [visitorPhone, setVisitorPhone] = useState("");
+  const [visitorName, setVisitorName] = useState('');
+  const [visitorPhone, setVisitorPhone] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
-  const [orderComplete, setOrderComplete] = useState(false);
+  const [completedOrder, setCompletedOrder] = useState<TicketOrder | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const ticket = ticketTypes.find((t) => t.id === selectedTicket)!;
-  const subtotal = ticket.price * quantity;
-  const serviceFee = 0;
-  const total = subtotal + serviceFee;
+  const exhibitionLoading = exhibitionStore.loading;
+  const ticketTypesLoading = ticketStore.loading && ticketStore.ticketTypes.length === 0;
+  const availabilityLoading = ticketStore.loading && currentStep === 2 && selectedDate !== null;
+
+  const exhibition = exhibitionStore.currentExhibition;
+  const ticketTypes = ticketStore.ticketTypes;
+  const availability = ticketStore.availability;
+
+  useEffect(() => {
+    if (!id) return;
+    exhibitionStore.fetchDetail(id);
+    ticketStore.fetchTypes(id);
+  }, [id]);
+
+  useEffect(() => {
+    if (!id || !selectedDate) return;
+    const dateStr = formatDate(selectedDate);
+    ticketStore.fetchAvailability(id, dateStr);
+  }, [id, selectedDate]);
+
+  useEffect(() => {
+    if (ticketStore.error) {
+      setErrorMessage(ticketStore.error);
+    }
+  }, [ticketStore.error]);
+
+  useEffect(() => {
+    if (exhibitionStore.error) {
+      setErrorMessage(exhibitionStore.error);
+    }
+  }, [exhibitionStore.error]);
+
+  const availableDates = useMemo(() => {
+    if (!exhibition) return [];
+    const start = new Date(exhibition.startDate);
+    const end = new Date(exhibition.endDate);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    start.setHours(0, 0, 0, 0);
+    end.setHours(0, 0, 0, 0);
+
+    const dates: Date[] = [];
+    const cursor = new Date(Math.max(start.getTime(), today.getTime()));
+    while (cursor <= end) {
+      dates.push(new Date(cursor));
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    return dates;
+  }, [exhibition]);
+
+  const selectedTicketType: TicketType | null = useMemo(() => {
+    return ticketTypes.find((t) => t.id === selectedTicketTypeId) || null;
+  }, [ticketTypes, selectedTicketTypeId]);
+
+  const selectedTicketAvailability: TicketAvailability | null = useMemo(() => {
+    if (!selectedTicketTypeId) return null;
+    return availability.find((a) => a.ticketTypeId === selectedTicketTypeId) || null;
+  }, [availability, selectedTicketTypeId]);
+
+  const isTicketSoldOutForDate = selectedTicketAvailability && selectedTicketAvailability.remaining <= 0;
+
+  const selectedSlotData = useMemo(() => {
+    if (!selectedTicketAvailability || !selectedSlot) return null;
+    return selectedTicketAvailability.timeSlots.find((s) => s.slot === selectedSlot) || null;
+  }, [selectedTicketAvailability, selectedSlot]);
+
+  const totalAmount = (selectedTicketType?.price || 0) * quantity;
 
   const handleNext = () => {
+    setErrorMessage(null);
     if (currentStep < 4) setCurrentStep(currentStep + 1);
   };
 
   const handleBack = () => {
+    setErrorMessage(null);
     if (currentStep > 1) setCurrentStep(currentStep - 1);
   };
 
-  const handlePayment = async () => {
-    setIsProcessing(true);
-    await new Promise((r) => setTimeout(r, 2000));
-    setIsProcessing(false);
-    setOrderComplete(true);
-    setTimeout(() => {
-      navigate(`/my-tickets?ticket=${Date.now()}`);
-    }, 3000);
+  const handleDateSelect = (date: Date) => {
+    setSelectedDate(date);
+    setSelectedSlot(null);
+    setQuantity(1);
   };
 
-  const canProceed = () => {
+  const handleSlotSelect = (slot: string, available: number) => {
+    setSelectedSlot(slot);
+    if (quantity > available) {
+      setQuantity(available);
+    }
+  };
+
+  const validatePhone = (phone: string): boolean => {
+    return /^1\d{10}$/.test(phone);
+  };
+
+  const canProceed = (): boolean => {
     switch (currentStep) {
       case 1:
-        return !!selectedTicket;
+        return !!selectedTicketType;
       case 2:
-        return !!selectedDate && !!selectedSlot;
+        return (
+          !!selectedDate &&
+          !!selectedSlot &&
+          !!selectedSlotData &&
+          selectedSlotData.remaining >= quantity
+        );
       case 3:
-        return visitorName.trim().length >= 2 && /^1\d{10}$/.test(visitorPhone);
+        return visitorName.trim().length >= 2 && validatePhone(visitorPhone);
       default:
         return true;
     }
   };
 
-  if (orderComplete) {
+  const handlePayment = async () => {
+    if (!id || !selectedTicketType || !selectedDate || !selectedSlot) return;
+
+    if (!selectedSlotData || selectedSlotData.remaining < quantity) {
+      setErrorMessage('所选时段余票不足，请调整数量或选择其他时段');
+      return;
+    }
+
+    if (!validatePhone(visitorPhone)) {
+      setErrorMessage('请输入正确的11位手机号码');
+      return;
+    }
+
+    setIsProcessing(true);
+    setErrorMessage(null);
+
+    try {
+      const order = await ticketStore.createOrder({
+        exhibitionId: id,
+        ticketTypeId: selectedTicketType.id,
+        visitorName: visitorName.trim(),
+        visitorPhone,
+        visitDate: formatDate(selectedDate),
+        timeSlot: selectedSlot,
+        quantity,
+      });
+
+      await ticketStore.payOrder(order.id);
+
+      setCompletedOrder(order);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '下单失败，请稍后重试';
+      setErrorMessage(msg);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  if (exhibitionLoading && !exhibition) {
+    return <LoadingSpinner fullScreen size="lg" label="加载中" />;
+  }
+
+  if (completedOrder) {
     return (
       <div className="min-h-screen flex items-center justify-center p-8 animate-fade-in">
         <div className="card-frame max-w-lg w-full p-12 text-center animate-fade-up">
@@ -145,43 +220,45 @@ export default function TicketPurchase() {
           </div>
           <h2 className="font-serif text-3xl text-ink-900 mb-3">支付成功</h2>
           <p className="text-ink-600 mb-8 leading-relaxed">
-            您的电子票已发送至手机
-            <span className="text-gold-600 font-medium">
-              {visitorPhone.replace(/(\d{3})\d{4}(\d{4})/, "$1****$2")}
-            </span>
-            ，请注意查收
+            电子票已生成，您可在
+            <span className="text-gold-600 font-medium">&quot;我的票夹&quot;</span>
+            使用购票手机号查询
           </p>
           <div className="card p-6 mb-8 bg-ivory-100/50">
             <div className="flex items-center justify-between mb-3">
               <span className="text-ink-500 text-sm">订单号</span>
-              <span className="font-mono text-ink-900">ART{Date.now()}</span>
+              <span className="font-mono text-ink-900">{completedOrder.orderNo}</span>
             </div>
             <div className="flex items-center justify-between mb-3">
               <span className="text-ink-500 text-sm">票种</span>
-              <span className="text-ink-900">{ticket.name}</span>
+              <span className="text-ink-900">{selectedTicketType?.displayName}</span>
             </div>
             <div className="flex items-center justify-between mb-3">
               <span className="text-ink-500 text-sm">数量</span>
-              <span className="text-ink-900">{quantity}张</span>
+              <span className="text-ink-900">{completedOrder.quantity}张</span>
             </div>
             <div className="flex items-center justify-between pt-3 border-t border-ink-900/5">
               <span className="text-ink-500 text-sm">支付金额</span>
               <span className="text-xl font-serif text-gold-600 font-semibold">
-                ¥{total}
+                ¥{completedOrder.totalAmount}
               </span>
             </div>
           </div>
-          <p className="text-sm text-ink-500 mb-6 animate-pulse">
-            <Sparkles className="w-4 h-4 inline mr-1 text-gold-500" />
-            即将跳转到我的电子票...
-          </p>
-          <button
-            onClick={() => navigate(`/my-tickets?ticket=${Date.now()}`)}
-            className="btn-gold w-full"
-          >
-            查看我的电子票
-            <ArrowRight className="w-4 h-4" />
-          </button>
+          <div className="space-y-3">
+            <button
+              onClick={() => navigate(`/ticket/${completedOrder.id}`)}
+              className="btn-gold w-full"
+            >
+              查看电子票
+              <ArrowRight className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => navigate('/')}
+              className="btn-outline w-full"
+            >
+              返回首页
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -201,7 +278,7 @@ export default function TicketPurchase() {
           <h1 className="text-4xl font-serif text-ink-900 mb-3">
             <span className="gold-line">购买门票</span>
           </h1>
-          <p className="text-ink-500">永恒的光影：印象派大师特展</p>
+          <p className="text-ink-500">{exhibition?.title}</p>
         </div>
 
         <div className="mb-12 animate-fade-up">
@@ -220,10 +297,10 @@ export default function TicketPurchase() {
                 <div
                   className={`w-12 h-12 rounded-full flex items-center justify-center font-serif text-lg font-semibold transition-all duration-500 ${
                     currentStep > step.id
-                      ? "bg-status-available text-ivory-50"
+                      ? 'bg-status-available text-ivory-50'
                       : currentStep === step.id
-                      ? "bg-gold-500 text-ivory-50 shadow-gold scale-110"
-                      : "bg-ivory-200 text-ink-500"
+                      ? 'bg-gold-500 text-ivory-50 shadow-gold scale-110'
+                      : 'bg-ivory-200 text-ink-500'
                   }`}
                 >
                   {currentStep > step.id ? (
@@ -235,7 +312,7 @@ export default function TicketPurchase() {
                 <div className="mt-3 text-center">
                   <p
                     className={`text-sm font-medium ${
-                      currentStep >= step.id ? "text-ink-900" : "text-ink-400"
+                      currentStep >= step.id ? 'text-ink-900' : 'text-ink-400'
                     }`}
                   >
                     {step.title}
@@ -249,6 +326,21 @@ export default function TicketPurchase() {
           </div>
         </div>
 
+        {errorMessage && (
+          <div className="mb-6 p-4 border border-status-soldout/30 bg-status-soldout/10 text-status-soldout rounded-lg flex items-start gap-3 animate-fade-in">
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+            <div className="flex-1">
+              <p className="font-medium">{errorMessage}</p>
+            </div>
+            <button
+              onClick={() => setErrorMessage(null)}
+              className="text-status-soldout/70 hover:text-status-soldout transition-colors"
+            >
+              <ChevronRight className="w-5 h-5 rotate-90" />
+            </button>
+          </div>
+        )}
+
         <div className="grid lg:grid-cols-3 gap-8">
           <div className="lg:col-span-2 space-y-8">
             {currentStep === 1 && (
@@ -256,66 +348,28 @@ export default function TicketPurchase() {
                 <h2 className="font-serif text-2xl text-ink-900 mb-6">
                   选择票种类型
                 </h2>
-                <div className="space-y-4">
-                  {ticketTypes.map((t) => (
-                    <button
-                      key={t.id}
-                      onClick={() => setSelectedTicket(t.id)}
-                      className={`w-full text-left card p-6 transition-all relative ${
-                        selectedTicket === t.id
-                          ? "ring-2 ring-gold-500 border-gold-500/50"
-                          : "hover:border-gold-500/30"
-                      }`}
-                    >
-                      {t.popular && (
-                        <span className="absolute -top-3 right-6 tag bg-gold-500 text-ivory-50 border-transparent animate-pulse">
-                          最受欢迎
-                        </span>
-                      )}
-                      <div className="flex items-start gap-5">
-                        <div className="text-4xl">{t.icon}</div>
-                        <div className="flex-1">
-                          <div className="flex items-start justify-between mb-2">
-                            <div>
-                              <h3 className="font-serif text-xl text-ink-900">
-                                {t.name}
-                              </h3>
-                              <p className="text-sm text-ink-500">{t.desc}</p>
-                            </div>
-                            <div className="text-right">
-                              <p className="text-3xl font-serif text-gold-600 font-semibold">
-                                ¥{t.price}
-                              </p>
-                              <p className="text-xs text-ink-400">/张</p>
-                            </div>
-                          </div>
-                          <div className="grid sm:grid-cols-2 gap-2 mt-4">
-                            {t.features.map((f) => (
-                              <div
-                                key={f}
-                                className="flex items-center gap-2 text-sm text-ink-600"
-                              >
-                                <Check className="w-4 h-4 text-status-available shrink-0" />
-                                {f}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                        <div
-                          className={`w-6 h-6 rounded-full border-2 shrink-0 mt-1 flex items-center justify-center transition-all ${
-                            selectedTicket === t.id
-                              ? "border-gold-500 bg-gold-500"
-                              : "border-ink-300"
-                          }`}
-                        >
-                          {selectedTicket === t.id && (
-                            <Check className="w-4 h-4 text-ivory-50" />
-                          )}
-                        </div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
+                {ticketTypesLoading ? (
+                  <LoadingSpinner size="lg" label="加载票种信息" />
+                ) : ticketTypes.length === 0 ? (
+                  <div className="card p-12 text-center">
+                    <Ticket className="w-12 h-12 text-ink-300 mx-auto mb-4" />
+                    <p className="text-ink-500">暂无可购票种</p>
+                  </div>
+                ) : (
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {ticketTypes
+                      .filter((t) => t.name === 'free' || t.name === 'paid' || t.name === 'guide')
+                      .map((t, idx) => (
+                        <TicketTypeCard
+                          key={t.id}
+                          ticketType={t}
+                          selected={selectedTicketTypeId === t.id}
+                          recommended={idx === 1}
+                          onClick={() => setSelectedTicketTypeId(t.id)}
+                        />
+                      ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -325,48 +379,48 @@ export default function TicketPurchase() {
                   选择观展日期
                 </h2>
                 <div className="card p-6 mb-8">
-                  <div className="grid grid-cols-4 md:grid-cols-8 gap-3">
-                    {availableDates.map((d) => (
-                      <button
-                        key={d.date.getTime()}
-                        disabled={!d.available}
-                        onClick={() => setSelectedDate(d.date)}
-                        className={`
-                          p-3 rounded-lg border text-center transition-all relative
-                          ${
-                            selectedDate?.getTime() === d.date.getTime()
-                              ? "bg-gold-500 text-ivory-50 border-gold-500 shadow-gold"
-                              : d.available
-                              ? "bg-ivory-50 border-ink-900/10 hover:border-gold-500/50"
-                              : "bg-ink-900/5 border-transparent opacity-50 cursor-not-allowed"
-                          }
-                        `}
-                      >
-                        {d.hot && d.available && (
-                          <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-status-limited animate-pulse" />
-                        )}
-                        <p className="text-xs opacity-70">{d.weekday}</p>
-                        <p className="font-serif text-xl font-semibold">
-                          {d.date.getDate()}
-                        </p>
-                        {!d.available && (
-                          <p className="text-[10px] mt-0.5 line-through opacity-60">
-                            闭馆
-                          </p>
-                        )}
-                      </button>
-                    ))}
-                  </div>
+                  {availableDates.length === 0 ? (
+                    <div className="text-center py-8 text-ink-500">
+                      <Calendar className="w-10 h-10 mx-auto mb-3 text-ink-300" />
+                      暂无可选日期
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-4 md:grid-cols-7 gap-3">
+                      {availableDates.map((d) => {
+                        const isSelected = selectedDate && selectedDate.getTime() === d.getTime();
+                        return (
+                          <button
+                            key={d.getTime()}
+                            onClick={() => handleDateSelect(d)}
+                            className={`
+                              p-3 rounded-lg border text-center transition-all
+                              ${
+                                isSelected
+                                  ? 'bg-gold-500 text-ivory-50 border-gold-500 shadow-gold'
+                                  : 'bg-ivory-50 border-ink-900/10 hover:border-gold-500/50'
+                              }
+                            `}
+                          >
+                            <p className={`text-xs ${isSelected ? 'opacity-90' : 'opacity-70'}`}>
+                              {WEEKDAY_MAP[d.getDay()]}
+                            </p>
+                            <p className="font-serif text-xl font-semibold">
+                              {d.getDate()}
+                            </p>
+                            <p className={`text-[10px] ${isSelected ? 'opacity-90' : 'opacity-50'}`}>
+                              {d.getMonth() + 1}月
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   <div className="flex items-center gap-6 mt-6 pt-6 border-t border-ink-900/5 text-xs text-ink-500">
                     <span className="flex items-center gap-2">
                       <Calendar className="w-4 h-4 text-gold-500" />
                       {selectedDate
-                        ? `${selectedDate.getMonth() + 1}月${selectedDate.getDate()}日`
-                        : "请选择日期"}
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <span className="w-2 h-2 rounded-full bg-status-limited" />
-                      热门时段
+                        ? `${selectedDate.getFullYear()}年${selectedDate.getMonth() + 1}月${selectedDate.getDate()}日`
+                        : '请选择日期'}
                     </span>
                   </div>
                 </div>
@@ -374,69 +428,141 @@ export default function TicketPurchase() {
                 <h2 className="font-serif text-2xl text-ink-900 mb-6">
                   选择入场时段
                 </h2>
-                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {timeSlots.map((slot) => {
-                    const rate = slot.remaining / slot.total;
-                    return (
-                      <button
-                        key={slot.id}
-                        disabled={!selectedDate || slot.remaining === 0}
-                        onClick={() => setSelectedSlot(slot.id)}
-                        className={`
-                          card p-5 text-left transition-all
-                          ${
-                            selectedSlot === slot.id
-                              ? "ring-2 ring-gold-500 border-gold-500/50"
-                              : selectedDate && slot.remaining > 0
-                              ? "hover:border-gold-500/30"
-                              : "opacity-50 cursor-not-allowed"
-                          }
-                        `}
-                      >
-                        <div className="flex items-start justify-between mb-3">
-                          <div className="flex items-center gap-2">
-                            <Clock className="w-4 h-4 text-gold-500" />
-                            <span className="font-medium text-ink-900">
-                              {slot.time}
-                            </span>
+
+                {!selectedDate ? (
+                  <div className="card p-8 text-center text-ink-500">
+                    <Clock className="w-10 h-10 mx-auto mb-3 text-ink-300" />
+                    请先选择观展日期
+                  </div>
+                ) : availabilityLoading ? (
+                  <LoadingSpinner size="lg" label="加载余票信息" />
+                ) : isTicketSoldOutForDate ? (
+                  <div className="card p-8 text-center">
+                    <AlertCircle className="w-10 h-10 mx-auto mb-3 text-status-soldout" />
+                    <p className="text-status-soldout font-medium">该日此票种已售罄，请改日</p>
+                  </div>
+                ) : selectedTicketAvailability && selectedTicketAvailability.timeSlots.length > 0 ? (
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    {selectedTicketAvailability.timeSlots.map((slot) => {
+                      const rate = slot.total > 0 ? slot.remaining / slot.total : 0;
+                      const isFull = slot.remaining === 0;
+                      const isSelected = selectedSlot === slot.slot;
+                      return (
+                        <button
+                          key={slot.slot}
+                          disabled={isFull}
+                          onClick={() => handleSlotSelect(slot.slot, slot.remaining)}
+                          className={`
+                            card p-5 text-left transition-all
+                            ${
+                              isSelected
+                                ? 'ring-2 ring-gold-500 border-gold-500/50'
+                                : !isFull
+                                ? 'hover:border-gold-500/30'
+                                : 'opacity-50 cursor-not-allowed'
+                            }
+                          `}
+                        >
+                          <div className="flex items-start justify-between mb-3">
+                            <div className="flex items-center gap-2">
+                              <Clock className="w-4 h-4 text-gold-500" />
+                              <span className="font-medium text-ink-900">
+                                {slot.slot}
+                              </span>
+                            </div>
+                            {isFull && (
+                              <span className="tag bg-status-soldout/15 text-status-soldout border-status-soldout/30 text-[10px]">
+                                已满
+                              </span>
+                            )}
+                            {!isFull && rate <= 0.2 && (
+                              <span className="tag bg-status-limited/15 text-status-limited border-status-limited/30 text-[10px]">
+                                紧张
+                              </span>
+                            )}
                           </div>
-                          {slot.hot && (
-                            <span className="tag bg-status-limited/15 text-status-limited border-status-limited/30 text-[10px]">
-                              紧张
-                            </span>
-                          )}
-                        </div>
-                        <div className="space-y-1">
-                          <div className="h-1.5 rounded-full bg-ink-900/5 overflow-hidden">
-                            <div
-                              className={`h-full rounded-full transition-all ${
-                                rate <= 0.2
-                                  ? "bg-status-soldout"
-                                  : rate <= 0.5
-                                  ? "bg-status-limited"
-                                  : "bg-status-available"
-                              }`}
-                              style={{ width: `${(slot.remaining / slot.total) * 100}%` }}
-                            />
+                          <div className="space-y-1">
+                            <div className="h-1.5 rounded-full bg-ink-900/5 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all ${
+                                  rate <= 0.2
+                                    ? 'bg-status-soldout'
+                                    : rate <= 0.5
+                                    ? 'bg-status-limited'
+                                    : 'bg-status-available'
+                                }`}
+                                style={{ width: `${slot.total > 0 ? (slot.remaining / slot.total) * 100 : 0}%` }}
+                              />
+                            </div>
+                            <p className="text-xs text-ink-500">
+                              {isFull ? (
+                                <span className="text-status-soldout font-medium">已满</span>
+                              ) : (
+                                <>
+                                  剩余{' '}
+                                  <span
+                                    className={`font-medium ${
+                                      rate <= 0.2 ? 'text-status-soldout' : 'text-ink-700'
+                                    }`}
+                                  >
+                                    {slot.remaining}
+                                  </span>
+                                  {' / '}
+                                  配额 {slot.total}
+                                </>
+                              )}
+                            </p>
                           </div>
-                          <p className="text-xs text-ink-500">
-                            剩余{" "}
-                            <span
-                              className={`font-medium ${
-                                rate <= 0.2
-                                  ? "text-status-soldout"
-                                  : "text-ink-700"
-                              }`}
-                            >
-                              {slot.remaining}
-                            </span>
-                            /{slot.total} 名额
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="card p-8 text-center text-ink-500">
+                    <AlertCircle className="w-10 h-10 mx-auto mb-3 text-ink-300" />
+                    暂无可用时段
+                  </div>
+                )}
+
+                {selectedSlotData && selectedSlotData.remaining > 0 && (
+                  <div className="mt-8">
+                    <h2 className="font-serif text-2xl text-ink-900 mb-6">
+                      选择购票数量
+                    </h2>
+                    <div className="card p-6">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="font-medium text-ink-900">{selectedTicketType?.displayName}</p>
+                          <p className="text-sm text-ink-500">
+                            {selectedTicketType?.price === 0 ? '免费' : `¥${selectedTicketType?.price} / 张`}
+                          </p>
+                          <p className="text-xs text-ink-400 mt-1">
+                            最多可购买 {Math.min(5, selectedSlotData.remaining)} 张
                           </p>
                         </div>
-                      </button>
-                    );
-                  })}
-                </div>
+                        <div className="flex items-center gap-4">
+                          <button
+                            onClick={() => setQuantity(Math.max(1, quantity - 1))}
+                            disabled={quantity <= 1}
+                            className="w-10 h-10 rounded-lg border border-ink-900/10 flex items-center justify-center hover:border-gold-500 hover:text-gold-600 transition-colors disabled:opacity-40"
+                          >
+                            <Minus className="w-4 h-4" />
+                          </button>
+                          <span className="w-8 text-center font-serif text-2xl font-semibold text-ink-900">
+                            {quantity}
+                          </span>
+                          <button
+                            onClick={() => setQuantity(Math.min(Math.min(5, selectedSlotData.remaining), quantity + 1))}
+                            disabled={quantity >= Math.min(5, selectedSlotData.remaining)}
+                            className="w-10 h-10 rounded-lg border border-ink-900/10 flex items-center justify-center hover:border-gold-500 hover:text-gold-600 transition-colors disabled:opacity-40"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -460,6 +586,9 @@ export default function TicketPurchase() {
                         className="input pl-12"
                       />
                     </div>
+                    {visitorName.trim().length > 0 && visitorName.trim().length < 2 && (
+                      <p className="text-xs text-status-soldout mt-1.5">姓名至少需要2个字符</p>
+                    )}
                   </div>
 
                   <div>
@@ -473,20 +602,25 @@ export default function TicketPurchase() {
                         placeholder="用于接收电子票和通知"
                         value={visitorPhone}
                         onChange={(e) =>
-                          setVisitorPhone(e.target.value.replace(/\D/g, ""))
+                          setVisitorPhone(e.target.value.replace(/\D/g, '').slice(0, 11))
                         }
                         maxLength={11}
                         className="input pl-12"
                       />
                     </div>
+                    {visitorPhone.length > 0 && !validatePhone(visitorPhone) && (
+                      <p className="text-xs text-status-soldout mt-1.5">请输入正确的11位手机号码</p>
+                    )}
                   </div>
 
                   <div>
                     <label className="label">购票数量</label>
                     <div className="card p-5 flex items-center justify-between">
                       <div>
-                        <p className="font-medium text-ink-900">{ticket.name}</p>
-                        <p className="text-sm text-ink-500">¥{ticket.price} / 张</p>
+                        <p className="font-medium text-ink-900">{selectedTicketType?.displayName}</p>
+                        <p className="text-sm text-ink-500">
+                          {selectedTicketType?.price === 0 ? '免费' : `¥${selectedTicketType?.price} / 张`}
+                        </p>
                       </div>
                       <div className="flex items-center gap-4">
                         <button
@@ -500,8 +634,11 @@ export default function TicketPurchase() {
                           {quantity}
                         </span>
                         <button
-                          onClick={() => setQuantity(Math.min(5, quantity + 1))}
-                          disabled={quantity >= 5}
+                          onClick={() => {
+                            const maxQty = selectedSlotData ? Math.min(5, selectedSlotData.remaining) : 5;
+                            setQuantity(Math.min(maxQty, quantity + 1));
+                          }}
+                          disabled={quantity >= 5 || (selectedSlotData && quantity >= selectedSlotData.remaining)}
                           className="w-10 h-10 rounded-lg border border-ink-900/10 flex items-center justify-center hover:border-gold-500 hover:text-gold-600 transition-colors disabled:opacity-40"
                         >
                           <Plus className="w-4 h-4" />
@@ -539,19 +676,23 @@ export default function TicketPurchase() {
                   </div>
                   <div className="p-6 space-y-5">
                     <div className="flex items-start gap-4 pb-5 border-b border-ink-900/5">
-                      <div className="w-20 h-20 rounded-lg overflow-hidden shrink-0">
-                        <img
-                          src="https://trae-api-cn.mchost.guru/api/ide/v1/text_to_image?prompt=impressionist%20painting%20ticket%20thumbnail&image_size=square"
-                          alt=""
-                          className="w-full h-full object-cover"
-                        />
+                      <div className="w-20 h-20 rounded-lg overflow-hidden shrink-0 bg-ivory-200 flex items-center justify-center">
+                        {exhibition?.coverImage ? (
+                          <img
+                            src={exhibition.coverImage}
+                            alt=""
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Ticket className="w-8 h-8 text-ink-400" />
+                        )}
                       </div>
                       <div>
                         <h4 className="font-serif text-lg text-ink-900 mb-1">
-                          永恒的光影：印象派大师特展
+                          {exhibition?.title}
                         </h4>
                         <p className="text-sm text-ink-500">
-                          中国国家美术馆 · 1-4号展厅
+                          {exhibition?.location}
                         </p>
                       </div>
                     </div>
@@ -559,7 +700,7 @@ export default function TicketPurchase() {
                     <div className="grid grid-cols-2 gap-4 text-sm">
                       <div>
                         <p className="text-ink-500 mb-1">票种</p>
-                        <p className="font-medium text-ink-900">{ticket.name}</p>
+                        <p className="font-medium text-ink-900">{selectedTicketType?.displayName}</p>
                       </div>
                       <div>
                         <p className="text-ink-500 mb-1">数量</p>
@@ -568,14 +709,12 @@ export default function TicketPurchase() {
                       <div>
                         <p className="text-ink-500 mb-1">观展日期</p>
                         <p className="font-medium text-ink-900">
-                          {selectedDate?.getMonth()! + 1}月{selectedDate?.getDate()}日
+                          {selectedDate && `${selectedDate.getFullYear()}年${selectedDate.getMonth() + 1}月${selectedDate.getDate()}日`}
                         </p>
                       </div>
                       <div>
                         <p className="text-ink-500 mb-1">入场时段</p>
-                        <p className="font-medium text-ink-900">
-                          {timeSlots.find((s) => s.id === selectedSlot)?.time}
-                        </p>
+                        <p className="font-medium text-ink-900">{selectedSlot}</p>
                       </div>
                       <div>
                         <p className="text-ink-500 mb-1">观众姓名</p>
@@ -584,7 +723,7 @@ export default function TicketPurchase() {
                       <div>
                         <p className="text-ink-500 mb-1">联系电话</p>
                         <p className="font-medium text-ink-900">
-                          {visitorPhone.replace(/(\d{3})\d{4}(\d{4})/, "$1****$2")}
+                          {visitorPhone.replace(/(\d{3})\d{4}(\d{4})/, '$1****$2')}
                         </p>
                       </div>
                     </div>
@@ -624,10 +763,18 @@ export default function TicketPurchase() {
               <div className="space-y-4 mb-6">
                 <div className="flex items-start justify-between gap-4">
                   <div>
-                    <p className="font-medium text-ink-900">{ticket.name}</p>
-                    <p className="text-xs text-ink-500">¥{ticket.price} × {quantity}</p>
+                    <p className="font-medium text-ink-900">{selectedTicketType?.displayName || '请选择票种'}</p>
+                    <p className="text-xs text-ink-500">
+                      {selectedTicketType
+                        ? selectedTicketType.price === 0
+                          ? '免费'
+                          : `¥${selectedTicketType.price} × ${quantity}`
+                        : '-'}
+                    </p>
                   </div>
-                  <span className="font-medium text-ink-900">¥{subtotal}</span>
+                  <span className="font-medium text-ink-900">
+                    {selectedTicketType ? (selectedTicketType.price === 0 ? '免费' : `¥${selectedTicketType.price * quantity}`) : '-'}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-ink-500">服务费</span>
@@ -637,7 +784,7 @@ export default function TicketPurchase() {
               <div className="flex items-center justify-between py-4 border-y border-ink-900/5 mb-6">
                 <span className="text-ink-900 font-medium">应付总额</span>
                 <span className="font-serif text-3xl text-gold-600 font-bold">
-                  ¥{total}
+                  {selectedTicketType?.price === 0 ? '免费' : `¥${totalAmount}`}
                 </span>
               </div>
               <div className="space-y-3">
@@ -665,7 +812,7 @@ export default function TicketPurchase() {
                     ) : (
                       <>
                         <CreditCard className="w-4 h-4" />
-                        模拟支付 ¥{total}
+                        模拟支付 {totalAmount === 0 ? '完成' : `¥${totalAmount}`}
                       </>
                     )}
                   </button>

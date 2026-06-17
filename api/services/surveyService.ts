@@ -7,11 +7,49 @@ import type {
   QuestionOptionStat,
   RatingStat,
 } from '../types/index.js';
+import type { TicketOrder } from '../../shared/types/index.js';
 
 const generateId = (): string =>
   Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
 
+export interface CheckAccessResult {
+  allowed: boolean;
+  orderId?: string;
+  order?: TicketOrder;
+  reason?: string;
+}
+
 export const surveyService = {
+  async checkAccess(exhibitionId: string, phone?: string, orderId?: string): Promise<CheckAccessResult> {
+    const store = getStore();
+
+    if (orderId) {
+      const order = store.orders.find(
+        (o) =>
+          o.id === orderId &&
+          o.exhibitionId === exhibitionId &&
+          (o.status === 'paid' || o.status === 'used'),
+      );
+      if (order) {
+        return { allowed: true, orderId: order.id, order };
+      }
+    }
+
+    if (phone) {
+      const order = store.orders.find(
+        (o) =>
+          o.visitorPhone === phone &&
+          o.exhibitionId === exhibitionId &&
+          (o.status === 'paid' || o.status === 'used'),
+      );
+      if (order) {
+        return { allowed: true, orderId: order.id, order };
+      }
+    }
+
+    return { allowed: false, reason: '您尚未购买该展览门票或已参观过才能填写问卷' };
+  },
+
   async list(exhibitionId?: string): Promise<Survey[]> {
     const store = getStore();
     let surveys = [...store.surveys];
